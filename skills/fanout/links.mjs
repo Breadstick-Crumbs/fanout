@@ -1,5 +1,5 @@
 // Linked repos: checks between repos, not only inside one (docs/design/linked-repos.md).
-//   fanout link <name>=<path> [<name>=<path>...] [--group <g>]   put repos in one group (this repo joins too)
+//   fanout link <name>=<path> [...] [--group <g>] [--base <repo>=<branch>,...]   put repos in one group (this repo joins too)
 //   fanout contract <name> --files a,b [--repo <owner>] [--used-by r1,r2] [--check "<cmd with {repo} paths>"]
 //   fanout links                                                 what is linked, and whether each path is there
 //   fanout unlink <name>                                         take a repo out of its group
@@ -61,22 +61,34 @@ export function groupOf(cwd, links = loadLinks()) {
   const k = pathKey(m.root);
   for (const [name, g] of Object.entries(links.groups)) {
     const me = Object.entries(g.repos ?? {}).find(([, p]) => pathKey(p) === k)?.[0];
-    if (me) return { name, me, repos: g.repos ?? {}, contracts: (g.contracts ?? []).map((c) => ({ ...c, files: c.files ?? [], usedBy: c.usedBy ?? [] })) };
+    if (me) return { name, me, repos: g.repos ?? {}, bases: g.bases ?? {}, contracts: (g.contracts ?? []).map((c) => ({ ...c, files: c.files ?? [], usedBy: c.usedBy ?? [] })) };
   }
   return null;
 }
 
-// The branch a linked repo's work is measured against: its "base" in links.json, else origin's default
-// branch, else main or master, else whatever its main checkout is on.
+// The branch a linked repo's work is measured against: its entry in the group's "bases" (fanout link
+// --base etl=origin/main), else origin's default branch, else main or master, else whatever its main
+// checkout is on. A local branch that is only behind its origin counterpart gives way to it: on a real
+// project local main was 47 commits behind origin/main, and every session's branch looked like it changed
+// the contract files that main had long had.
 const baseCache = new Map();
-export function linkedBase(path) {
-  if (baseCache.has(path)) return baseCache.get(path);
-  const has = (b) => git(path, ["rev-parse", "--verify", "--quiet", `refs/heads/${b}`]).ok;
-  let b = git(path, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).out.trim().replace(/^origin\//, "");
-  if (!b || !has(b)) b = ["main", "master"].find(has) ?? (git(path, ["branch", "--show-current"]).out.trim() || null);
-  baseCache.set(path, b);
+export function linkedBase(path, override) {
+  const key = `${path}\n${override ?? ""}`;
+  if (baseCache.has(key)) return baseCache.get(key);
+  const ok = (ref) => git(path, ["rev-parse", "--verify", "--quiet", ref]).ok;
+  let b = override && ok(override) ? override : null;
+  if (!b) {
+    const has = (x) => ok(`refs/heads/${x}`);
+    b = git(path, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).out.trim().replace(/^origin\//, "");
+    if (!b || !has(b)) b = ["main", "master"].find(has) ?? (git(path, ["branch", "--show-current"]).out.trim() || null);
+    const remote = b && `origin/${b}`;
+    if (remote && ok(`refs/remotes/${remote}`) && git(path, ["rev-parse", b]).out.trim() !== git(path, ["rev-parse", remote]).out.trim()
+      && git(path, ["merge-base", "--is-ancestor", b, remote]).ok) b = remote;
+  }
+  baseCache.set(key, b);
   return b;
 }
+const baseOf = (g, repo) => linkedBase(g.repos[repo], g.bases?.[repo]);
 // Local branches of a repo with a commit in the last day, other than its base: [{ branch, tip }].
 function recentBranches(path, base, hours = RECENT_HOURS) {
   const cutoff = Date.now() / 1000 - hours * 3600;
@@ -133,7 +145,7 @@ export function linkedNotices({ root, gitDir, common, branch }) {
   if (JSON.stringify(stamps) === JSON.stringify(st.stamps)) return out.join("\n\n");
   st.stamps = stamps;
   for (const repo of Object.keys(stamps)) {
-    const path = g.repos[repo], base = linkedBase(path), mine = contracts.filter((c) => c.repo === repo), globs = mine.flatMap((c) => c.files);
+    const path = g.repos[repo], base = baseOf(g, repo), mine = contracts.filter((c) => c.repo === repo), globs = mine.flatMap((c) => c.files);
     if (!base || !stamps[repo]) continue;
     const baseTip = git(path, ["rev-parse", "--verify", "--quiet", base]).out.trim();
     // Merged work: the base moved since this session first looked, and the move changed a contract file.
@@ -176,7 +188,7 @@ export function linkedClaims(cwd) {
   const out = [];
   for (const [repo, path] of Object.entries(g.repos)) {
     if (repo === g.me || !existsSync(path) || !repoInfo(path)) continue;
-    for (const c of liveClaims(path, linkedBase(path))) if (!c.refusedAs && !c.checking) out.push({ ...c, name: `${repo}:${c.name}`, repo });
+    for (const c of liveClaims(path, baseOf(g, repo))) if (!c.refusedAs && !c.checking) out.push({ ...c, name: `${repo}:${c.name}`, repo });
   }
   return out;
 }
@@ -189,7 +201,7 @@ export function linkedOverview(cwd) {
   for (const [repo, path] of Object.entries(g.repos)) {
     if (repo === g.me) continue;
     if (!existsSync(path) || !repoInfo(path)) { lines.push(`linked repo ${repo}: ${slash(path)} isn't there (fanout links)`); continue; }
-    const base = linkedBase(path), claims = liveClaims(path, base);
+    const base = baseOf(g, repo), claims = liveClaims(path, base);
     const { checkouts } = checkoutOverlap(path, base);
     lines.push(`linked repo ${repo} (${slash(path)}, base ${base}):`);
     const claimOf = (b) => claims.filter((c) => c.branch === b).map((c) => `claimed: ${c.name}, ${c.task || "no task"}`).join("; ");
@@ -200,7 +212,7 @@ export function linkedOverview(cwd) {
   for (const c of g.contracts) {
     const path = g.repos[c.repo];
     if (!path || !existsSync(path) || !repoInfo(path)) continue;
-    const base = linkedBase(path);
+    const base = baseOf(g, c.repo);
     const hits = recentBranches(path, base).map(({ branch, tip }) => ({ branch, files: contractChange(path, base, tip, c.files).files })).filter((x) => x.files.length);
     const users = c.usedBy.join(", ") || "no repo";
     if (!hits.length) lines.push(`contract ${c.name} (${c.repo}: ${c.files.join(", ")}): no branch of ${c.repo} changes it; used by ${users}`);
@@ -250,7 +262,7 @@ export function contractChecks(cwd, { branch, base }) {
       };
       const bases = {}, baseTrees = {};
       for (const r of others) {
-        bases[r] = linkedBase(g.repos[r]);
+        bases[r] = baseOf(g, r);
         baseTrees[r] = bases[r] && scratchTree(g.repos[r], bases[r], made);
         if (!baseTrees[r]) throw new Error(`couldn't check out ${r}'s ${bases[r] ?? "base"}`);
       }
@@ -298,7 +310,7 @@ export function linkCmd(cwd, argv) {
   const m = mainCheckout(cwd);
   if (!m) { console.error("fanout link: run it inside a git repo (any checkout of it)."); return 2; }
   const pairs = positional(argv).map((a) => { const i = a.indexOf("="); return i > 0 ? [slugName(a.slice(0, i)), a.slice(i + 1)] : [null, a]; });
-  if (!pairs.length) { console.error("usage: fanout link <name>=<path> [<name>=<path>...] [--group <g>]   (this repo joins the group too)"); return 2; }
+  if (!pairs.length) { console.error("usage: fanout link <name>=<path> [<name>=<path>...] [--group <g>] [--base <repo>=<branch>,...]   (this repo joins the group too)"); return 2; }
   const l = loadLinks(), adds = [];
   for (const [name0, p] of pairs) {
     const other = mainCheckout(resolve(cwd, p));
@@ -319,6 +331,13 @@ export function linkCmd(cwd, argv) {
     if (same && same[0] !== name) delete g.repos[same[0]];
     if (g.repos[name] && pathKey(g.repos[name]) !== pathKey(p)) { console.error(`fanout link: the name ${name} is already ${g.repos[name]} in group ${gname}; pick another: <name>=${p}`); return 1; }
     g.repos[name] = p;
+  }
+  // --base etl=origin/main,boq=develop: the branch a repo's sessions are measured against, when the default
+  // guess (origin's default branch, or main) is wrong for it.
+  for (const [name, b] of list(optOf(argv, "--base")).map((x) => x.split("="))) {
+    if (!g.repos[name] || !b) { console.error(`fanout link: --base takes <repo>=<branch> for a repo in the group (${Object.keys(g.repos).join(", ")}).`); return 1; }
+    if (!git(g.repos[name], ["rev-parse", "--verify", "--quiet", b]).ok) { console.error(`fanout link: ${name} has no branch ${b}.`); return 1; }
+    (g.bases ??= {})[name] = b;
   }
   saveLinks(l);
   console.log(`Linked in group ${gname}: ${Object.entries(g.repos).map(([n, p]) => `${n} (${p})`).join(", ")}.`);
@@ -359,7 +378,10 @@ export function showLinks(cwd) {
   if (!Object.keys(l.groups).length) { console.log(`No linked repos (${slash(linksFile())}). Link some: fanout link <name>=<path>`); return 0; }
   for (const [name, grp] of Object.entries(l.groups)) {
     console.log(`group ${name}${g?.name === name ? ` (this repo is ${g.me})` : ""}:`);
-    for (const [r, p] of Object.entries(grp.repos ?? {})) console.log(`  ${r}  ${p}${existsSync(p) && repoInfo(p) ? "" : "  (not there)"}`);
+    for (const [r, p] of Object.entries(grp.repos ?? {})) {
+      const there = existsSync(p) && repoInfo(p);
+      console.log(`  ${r}  ${p}${there ? `  (base ${linkedBase(p, grp.bases?.[r]) ?? "?"}${grp.bases?.[r] ? ", set" : ""})` : "  (not there)"}`);
+    }
     for (const c of grp.contracts ?? []) console.log(`  contract ${c.name}: ${c.repo}'s ${(c.files ?? []).join(", ")}, used by ${(c.usedBy ?? []).join(", ") || "no repo"}${c.check ? `\n    check: ${c.check}` : ""}`);
   }
   return 0;

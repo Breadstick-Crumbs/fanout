@@ -49,6 +49,7 @@ fanout unlink boq
 ```
 
 - A **group** is a set of repos that know about each other. A repo is in at most one group. The path is the repo's main checkout; any worktree of it counts as the same repo (found from git's common dir), so `D:/ETL-techsheet-history` belongs to `etl` with no extra setup.
+- A repo's **base** is what its sessions are measured against: origin's default branch, or `main`. When the local branch is only behind `origin/<it>` (seen: local `main` 47 commits behind), `origin/<it>` is used, or every branch would look like it changed the contract. `fanout link ... --base boq=develop` sets it by hand; `fanout links` shows it.
 - A **contract** is a set of files (globs) in one repo that other repos depend on: a schema, a field list, a payload builder. `usedBy` lists the repos that depend on it.
 - A contract's optional **check** is a shell command that tests both sides together, with `{repo}` replaced by a checkout of that repo. It runs in this session's checkout, in Git's bash on Windows (as the plan's commands do).
 
