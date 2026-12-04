@@ -179,3 +179,29 @@ test("fanout done says when this branch is the one that breaks the contract", ()
   assert.ok(j.contracts.some((l) => /^CONTRACT BROKE payload: .* with this branch \(tool\) and etl's main; it passes with tss's main/.test(l)), j.contracts.join("\n"));
   assert.ok(existsSync(tss.wt));
 });
+
+test("a linked repo is measured against origin's branch when local main is only behind it, or the --base given", () => {
+  const { links, etl, tss, fan, hook, commit, link, g } = setup();
+  link();
+  // etl gets an origin whose main is ahead of the local main, with a contract change already merged there.
+  const origin = `${etl.root}-origin`;
+  execFileSync("git", ["clone", "-q", "--bare", etl.root, origin]);
+  g(etl.root, "remote", "add", "origin", origin);
+  const up = `${etl.root}-up`;
+  execFileSync("git", ["clone", "-q", origin, up]);
+  g(up, "config", "user.email", "t@t"); g(up, "config", "user.name", "t");
+  commit(up, "payload.json", JSON.stringify({ fields: { area: 10, floors: 2, rooms: 3 } }), "merged long ago");
+  g(up, "push", "-q", "origin", "main");
+  g(etl.root, "fetch", "-q", "origin");
+  g(etl.root, "remote", "set-head", "origin", "main");
+  g(etl.wt, "merge", "-q", "origin/main"); // the session's branch starts from origin/main, as sessions do
+  hook(tss.wt);
+  commit(etl.wt, "notes.md", "z\n");
+  assert.equal(hook(tss.wt), "", "origin/main's contract change isn't this branch's: local main is just behind");
+  assert.match(fan(tss.wt, ["links"]).stdout, /etl {2}.*\(base origin\/main\)/);
+  // --base sets it by hand.
+  assert.equal(fan(tss.wt, ["link", `etl=${etl.root}`, "--base", "etl=main"]).status, 0);
+  assert.equal(JSON.parse(readFileSync(links, "utf8")).groups[Object.keys(JSON.parse(readFileSync(links, "utf8")).groups)[0]].bases.etl, "main");
+  assert.match(fan(tss.wt, ["links"]).stdout, /\(base main, set\)/);
+  assert.equal(fan(tss.wt, ["link", `etl=${etl.root}`, "--base", "etl=nope"]).status, 1);
+});
