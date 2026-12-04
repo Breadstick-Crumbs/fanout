@@ -218,6 +218,25 @@ fanout log                # the last 7 days: each refusal and notice, to check b
 
 Tried with real Sonnet sessions and nothing about fanout in their instructions: a session given work another already had stopped without changing anything, both when it started after the other (told at start) and when both started at once (stopped at its first edit). Sessions with other work weren't held up ([results](bench/RESULTS.md#claims-telling-the-same-task-from-different-work-v023)).
 
+## Linked repos
+
+Sessions often work in several repos at once: one repo writes a payload, another accepts it. Each branch passes in its own repo, and the two still don't fit. Link the repos and say which files cross between them (a schema, a field list, a payload builder):
+
+```bash
+fanout link etl=D:/ETL tss-mcp=D:/tss-mcp          # this repo and the others, in one group (any worktree counts)
+fanout contract payload --repo etl --files "etl/payload.py,samples/*.json" --used-by tss-mcp \
+  --check 'python "{tss-mcp}/scripts/check_payload.py" "{etl}/samples/result.json"'
+fanout links                                        # what's linked
+```
+
+Then:
+- **A session in `tss-mcp` is told, with the diff,** when a branch in `etl` (or `etl`'s main) commits a change to the contract files. Once per change, after the next tool call (or in `fanout inbox`).
+- **The same-work check includes the linked repos' sessions.** Two halves of one change (one repo sends a new field, the other accepts it) are different work; the same change taken in both repos is refused.
+- **`fanout done` runs the contract's check** with this checkout and the other repo's main, then with each of its branches that changed the contract. If one breaks it, `done` names it and that branch's session is told, with the failing output.
+- **`fanout` (no command) shows the linked repos' sessions** and every branch that changes a contract.
+
+The links live in `~/.fanout/links.json` (paths are this machine's, so it's per user, not in a repo). Each repo keeps its own claims. Design: [docs/design/linked-repos.md](docs/design/linked-repos.md).
+
 ## What it catches
 
 | Problem | What fanout does |
@@ -231,6 +250,7 @@ Tried with real Sonnet sessions and nothing about fanout in their instructions: 
 | A flaky test, or tests that already fail on `main` | `rehearse` reruns before blaming anyone and reports `FLAKY` or `BASE FAILS` instead of pointing at an innocent branch. |
 | Tests that need `.env` or another gitignored file | `rehearse` names the files its scratch copy is missing. List them in `.worktreeinclude` and they're copied in. |
 | An agent without hooks (Cursor, scripts) | The git pre-commit hook refuses the commit. |
+| A session in one repo changes what a session in another repo depends on | With the repos linked: the other session gets the diff, and `done` runs the contract check across both and names the branch that broke it. |
 
 | A session agent... | `fanout run`... |
 |---|---|
@@ -249,6 +269,7 @@ fanout start "<task>"     # claim this session's task; fanout done tests it merg
 fanout run ["goal" | --goal-file f]   # split a job: plan, agents, rehearse, fix, merge (fanout run --help)
 fanout init               # claims on for good, git hook, AGENTS.md block for agents without hooks
 fanout claim / claims / release   # claim a task by name and lock its files, see every claim, end one
+fanout link / contract / links    # link related repos and the files that cross between them
 fanout check              # is the plan safe? prints the merge order
 fanout verify             # in a session's folder: anything outside its lane?
 fanout rehearse           # merge every branch on a scratch copy, test once
