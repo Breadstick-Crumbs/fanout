@@ -41,16 +41,16 @@ Your orchestrator shows one workspace's diff. fanout tests it merged with everyo
 npx github:Breadstick-Crumbs/fanout done
 ```
 
-It merges this branch with the other sessions' commits, runs your tests, and names whose merge broke them.
+It first checks this branch against the base and against each other session's branch on its own, and names every one it conflicts with and the files: whichever of two conflicting branches lands second has to resolve them. Then it merges this branch with the other sessions' commits, runs your tests, and names whose merge broke them. Branches that conflict with this one are left out of that test, and so is one that conflicts only with another session's branch (`SKIP`), so two other sessions colliding never hide this branch's result.
 
-**From a script or an orchestrator,** add `--json`. It prints one object (`result`, `culprit`, `yours`, `mergedWith`, `failing`, `log`) and exits with a code per outcome, so the failure can go to the session that caused it:
+**From a script or an orchestrator,** add `--json`. It prints one object (`result`, `culprit`, `yours`, `mergedWith`, `conflicts`, `skipped`, `failing`, `log`) and exits with a code per outcome, so the failure can go to the session that caused it. `conflicts` maps the base or each branch this one conflicts with to the files (`{}` when none); `skipped` lists the other branches left out because they conflict with each other; on a `conflict`, `tested` is how the test went without the conflicting branches.
 
 | `result` | Exit | Meaning |
 |---|---|---|
 | `ok` | 0 | This branch works merged with the others |
-| `broke`, `conflict` | 1 | This branch breaks the merged build, or conflicts |
+| `broke`, `conflict` | 1 | This branch breaks the merged build, or conflicts with the base or another branch (`conflicts`) |
 | `not_ready` | 2 | Not on a session's branch, or no commits yet |
-| `broke_other`, `conflict_other` | 3 | Another session's branch (`culprit`) breaks it, before this one is merged |
+| `broke_other` | 3 | Another session's branch (`culprit`) breaks it, before this one is merged |
 | `base_fails` | 4 | The tests already fail on the base branch |
 | `duplicate` | 5 | This session's task is the same work as another's |
 | `flaky` | 6 | The tests failed, then passed on the same code |
