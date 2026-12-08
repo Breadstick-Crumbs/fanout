@@ -19,7 +19,12 @@ appendFileSync(${JSON.stringify(judgeLog)}, JSON.stringify({ args: process.argv.
 if (process.env.FAKE_JUDGE_FAIL) { console.log(JSON.stringify({ is_error: true, result: "Not logged in" })); process.exit(1); }
 if (process.env.FAKE_JUDGE_DELAY_MS) { const end = Date.now() + Number(process.env.FAKE_JUDGE_DELAY_MS); while (Date.now() < end); }
 const task = p.match(/^New task: (.*)$/m)[1], w = process.env.FAKE_SAME_IF;
-const sessions = [...p.matchAll(/^- ([\\w.-]+): (.*)$/gm)].map(([, name, t]) => ({ name, reason: "r", same: !!w && task.includes(w) && t.includes(w) }));
+// FAKE_RELATION="<word>=<relation>": a different-work session whose task and the new one both say <word>.
+const [rw, rel] = (process.env.FAKE_RELATION || "=").split("=");
+const sessions = [...p.matchAll(/^- ([\\w.-]+): (.*)$/gm)].map(([, name, t]) => {
+  const same = !!w && task.includes(w) && t.includes(w);
+  return { name, reason: same ? "r" : "rel " + name, same, relation: !same && rw && task.includes(rw) && t.includes(rw) ? rel : "none" };
+});
 console.log(JSON.stringify({ result: JSON.stringify({ sessions }), total_cost_usd: 0.01 }));
 `);
 // Codex is a fake that is signed out, so no test can reach the real CLI when Claude's fake fails.
@@ -27,6 +32,7 @@ const noCodex = join(dir, "no-codex.mjs");
 writeFileSync(noCodex, `process.exit(1);`);
 const env = (extra = {}) => ({ ...process.env, FANOUT_CLAUDE_BIN: `node "${fake}"`, FANOUT_CODEX_BIN: `node "${noCodex}"`, FAKE_SAME_IF: "", FAKE_JUDGE_FAIL: "", ...extra });
 const judgeCalls = () => (existsSync(judgeLog) ? readFileSync(judgeLog, "utf8").trim().split("\n").filter(Boolean).length : 0);
+const judgePrompts = () => readFileSync(judgeLog, "utf8").trim().split("\n").map((l) => JSON.parse(l).p);
 
 // A repo with claims on and two more worktrees (branches a and b), like three parallel sessions.
 function repo() {
@@ -53,6 +59,38 @@ test("a claim lives on refs/fanout/state, not in anyone's files, and every workt
   assert.ok(readState(root).claims.currency);
   assert.equal(fan(b, ["release", "currency"]).status, 0);
   assert.match(fan(root, ["claims"]).stdout, /No live claims/);
+});
+
+test("a related but different task is claimed, with a note on how it relates; --json gives the same as one object", () => {
+  const { a, b, root } = repo();
+  fan(a, ["claim", "due", "add a due date to tasks"]);
+  // b's task needs a's due date: claimed, and told so.
+  let r = fan(b, ["start", "show overdue tasks by due date"], { FAKE_RELATION: "due=builds_on" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Related work in flight \(not the same work, so this is claimed\):\n {2}due \(branch a\) builds on: rel due\n/);
+  assert.match(r.stdout, /Builds on: this task needs what that session adds/);
+  // Two calls: the same-work judge, its prompt untouched, then the relation question on its own.
+  const [judged, related] = judgePrompts().slice(-2);
+  assert.doesNotMatch(judged, /relation|builds_on/);
+  assert.match(judged, /"same": true\|false/);
+  assert.match(related, /Each existing session does different work from it/);
+  assert.match(related, /"relation": "builds_on"\|"overlaps"\|"none"/);
+  fan(b, ["release", "b"]);
+  // --json: one object on stdout, the exit code unchanged.
+  r = fan(b, ["start", "list tasks by due date", "--json"], { FAKE_RELATION: "due=overlaps" });
+  assert.equal(r.status, 0, r.stderr);
+  const j = JSON.parse(r.stdout);
+  assert.deepEqual([j.result, j.name, j.branch, j.task, j.by, j.exitCode, j.sameAs], ["claimed", "b", "b", "list tasks by due date", "judge", 0, []]);
+  assert.deepEqual(j.related, [{ name: "due", branch: "a", task: "add a due date to tasks", relation: "overlaps", reason: "rel due" }]);
+  assert.ok(j.messages.some((m) => /Overlaps: both change the same code/.test(m)));
+  fan(b, ["release", "b"]);
+  // The same work: refused, and the object names the claim it's the same as.
+  r = fan(b, ["start", "due dates on tasks", "--json"], { FAKE_SAME_IF: "due" });
+  assert.equal(r.status, 1);
+  const d = JSON.parse(r.stdout);
+  assert.deepEqual([d.result, d.exitCode, d.sameAs], ["duplicate", 1, [{ name: "due", branch: "a", task: "add a due date to tasks" }]]);
+  assert.equal(d.why, "r");
+  assert.equal(readState(root).claims.b, undefined);
 });
 
 test("a claim on files another session claimed is refused", () => {
