@@ -16,7 +16,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { checkout, runRoot, validLaneName, laneHealth, dropWorktree, readLive, alive, activeChildren, workspaceLock, commandLogs } from "./workspace.mjs";
 import { createHash } from "node:crypto";
 import { claimsActive, claimsOn, branchOf, liveClaims, claimedByOther, editedByOthers, writeState, autoClaim, refusalText, taskFromTranscript, hookTranscript, recheckClaim, selfCheckText,
-  notices, repoInfo, logEvent, readEvents, waitChecked, claimCmd, startCmd, showClaims, releaseCmd, initCmd, cleanTask, precheck, readState } from "./claims.mjs";
+  notices, repoInfo, logEvent, readEvents, waitChecked, claimCmd, startCmd, showClaims, releaseCmd, initCmd, cleanTask, precheck, readState, claimJson } from "./claims.mjs";
 import { linkedNotices, linkedClaims, linkedOverview, contractChecks, linkCmd, unlinkCmd, contractCmd, showLinks } from "./links.mjs";
 
 const SESSION_KEYS = ["owns", "after", "exposes", "uses", "done", "task", "check", "agent", "model"];
@@ -697,10 +697,12 @@ function main(argv) {
   if (cmd === "overlap") return showOverlap(cwd, arg(argv, "--base") ?? repoDefaultBranch(cwd), argv.includes("--all"));
   if (cmd === "log") return showLog(cwd, Number(arg(argv, "--last", "20")), Number(arg(argv, "--days", "7")));
   const SCRIPT = norm(fileURLToPath(import.meta.url));
-  if (cmd === "start") return startCmd(cwd, argv.slice(1), arg(argv, "--base") ?? defaultBase(cwd), SCRIPT);
+  if (cmd === "start" || cmd === "claim") {
+    const fn = (out) => (cmd === "start" ? startCmd : claimCmd)(cwd, argv.slice(1), arg(argv, "--base") ?? defaultBase(cwd), SCRIPT, out);
+    return argv.includes("--json") ? claimJson(fn) : fn({});
+  }
   if (cmd === "done") return doneCmd(cwd, argv);
   if (cmd === "inbox") return inboxCmd(cwd);
-  if (cmd === "claim") return claimCmd(cwd, argv.slice(1), arg(argv, "--base") ?? defaultBase(cwd), SCRIPT);
   if (cmd === "claims") return showClaims(cwd, arg(argv, "--base") ?? defaultBase(cwd), argv.includes("--all"));
   if (cmd === "release") return releaseCmd(cwd, argv.slice(1));
   if (cmd === "init") return initCmd(cwd, SCRIPT, installHook, argv);
@@ -712,7 +714,7 @@ function main(argv) {
     const help = cmd === "--help" || cmd === "-h" || cmd === "help";
     (help ? console.log : console.error)(`usage: fanout [command]
   (no command)                            every session in this repo, what each has claimed and changed, and overlaps
-  start "<task>" [files...]               claim this session's task (refused if another session has the same work)
+  start "<task>" [files...] [--json]      claim this session's task (refused if another session has the same work; related work is named)
   done                                    test this branch merged with the other sessions' work
   inbox                                   changes other sessions committed since you last looked (agents without hooks)
   demo [--yes] [--record f.svg]           claims and notices with real Claude Code sessions in a throwaway repo (~2 min, ~$0.10)
