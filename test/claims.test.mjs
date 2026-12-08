@@ -291,6 +291,40 @@ test("fanout done --json prints one object and an exit code per outcome: ok, bro
   assert.equal(r.status, 4); assert.equal(r.j.result, "base_fails"); assert.equal(r.j.culprit, null);
 });
 
+test("fanout done reports this branch's own conflicts with each other branch and the base, and isn't stopped by two others conflicting", () => {
+  const { root, a, b } = repo();
+  const g = (cwd, ...x) => execFileSync("git", x, { cwd, stdio: "ignore" });
+  const c = `${root}-c`;
+  g(root, "worktree", "add", "-q", "-b", "c", c);
+  writeFileSync(join(root, "t.mjs"), "");
+  g(root, "add", "-A"); g(root, "commit", "-qm", "test"); g(root, "config", "fanout.test", "node t.mjs");
+  for (const w of [a, b, c]) g(w, "merge", "-q", "main");
+  fan(a, ["start", "write a"]); fan(c, ["start", "write c"]); fan(b, ["start", "write b"]);
+  const done = () => { const r = fan(b, ["done", "--json"]); return { status: r.status, j: JSON.parse(r.stdout) }; };
+  // a and c conflict with each other; b, this session, with neither. Merged all together, c's conflict with a
+  // used to end the run before b was reached (conflict_other): now c is left out and b is tested with a.
+  writeFileSync(join(a, "shared.txt"), "a\n"); g(a, "add", "-A"); g(a, "commit", "-qm", "a");
+  writeFileSync(join(c, "shared.txt"), "c\n"); g(c, "add", "-A"); g(c, "commit", "-qm", "c");
+  writeFileSync(join(b, "b.txt"), "b\n"); g(b, "add", "-A"); g(b, "commit", "-qm", "b");
+  let r = done();
+  assert.equal(r.status, 0, JSON.stringify(r.j));
+  assert.deepEqual([r.j.result, r.j.mergedWith, r.j.conflicts, r.j.skipped], ["ok", ["a"], {}, [{ branch: "c", files: ["shared.txt"] }]]);
+  assert.ok(r.j.log.some((l) => /^SKIP c: conflicts with the branches merged before it: shared\.txt/.test(l)), r.j.log.join("\n"));
+  assert.match(fan(b, ["done"]).stdout, /fanout done: b works with a on main \(`node t\.mjs` passes\) \(left out c: they conflict with other sessions' branches, not yours\)/);
+  // b now changes shared.txt too: it conflicts with a and with c, each on its own, and is still tested without them.
+  writeFileSync(join(b, "shared.txt"), "b\n"); g(b, "add", "-A"); g(b, "commit", "-qm", "b2");
+  r = done();
+  assert.equal(r.status, 1);
+  assert.deepEqual([r.j.result, r.j.culprit, r.j.yours, r.j.tested, r.j.conflicts, r.j.mergedWith],
+    ["conflict", "a", true, "ok", { a: ["shared.txt"], c: ["shared.txt"] }, []]);
+  assert.match(fan(b, ["done"]).stdout, /fanout done: b conflicts with a in shared\.txt; c in shared\.txt\. Whichever of two conflicting branches lands second resolves it/);
+  // a lands: b's conflict is now with main, reported once, as main's (c's own conflict with main isn't b's).
+  g(root, "merge", "-q", "a");
+  r = done();
+  assert.deepEqual([r.j.result, r.j.conflicts], ["conflict", { main: ["shared.txt"] }]);
+  assert.match(fan(b, ["done"]).stdout, /Merge main into your branch now/);
+});
+
 test("doneOutcome tells this branch's break from another branch's, a conflict, a flaky test and a failing base", async () => {
   const { doneOutcome } = await import("../skills/fanout/fanout.mjs");
   assert.deepEqual(doneOutcome(true, ["OK after b (all 2 merged)"], "b"), { result: "ok", culprit: null, yours: false, failing: null });
