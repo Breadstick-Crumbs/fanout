@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlin
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawnSync, spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { readState, writeState, liveClaims, isLive, judgePrompt, REF, activeCheckouts, claimsActive, taskFromTranscript } from "../skills/fanout/claims.mjs";
 
 const FANOUT = join(import.meta.dirname, "../skills/fanout/fanout.mjs");
@@ -363,6 +364,62 @@ test("fanout done reports this branch's own conflicts with each other branch and
   assert.match(fan(b, ["done"]).stdout, /Merge main into your branch now/);
 });
 
+test("parallel done commands keep their scratch worktrees separate", async () => {
+  const { root, a, b } = repo();
+  const ready = join(root, ".git", "first-ready"), release = join(root, ".git", "first-release");
+  const g = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  writeFileSync(join(root, "t.mjs"), `
+    import assert from "node:assert/strict";
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { setTimeout as delay } from "node:timers/promises";
+    if (process.env.FANOUT_TEST_FIRST) {
+      writeFileSync(${JSON.stringify(ready)}, process.cwd());
+      const end = Date.now() + 90_000;
+      while (!existsSync(${JSON.stringify(release)}) && Date.now() < end) await delay(25);
+      assert.ok(existsSync(${JSON.stringify(release)}));
+    } else {
+      assert.notEqual(process.cwd(), readFileSync(${JSON.stringify(ready)}, "utf8"));
+    }
+    assert.ok(existsSync("a.txt") && existsSync("b.txt"));
+  `);
+  g(root, "add", "t.mjs"); g(root, "commit", "-qm", "test");
+  for (const [name, cwd] of [["a", a], ["b", b]]) {
+    g(cwd, "merge", "-q", "main");
+    assert.equal(fan(cwd, ["start", `write ${name}`], { FANOUT_CLAIM_JUDGE: "off" }).status, 0);
+    writeFileSync(join(cwd, `${name}.txt`), name);
+    g(cwd, "add", `${name}.txt`); g(cwd, "commit", "-qm", name);
+  }
+  const args = ["done", "--json", "--test", "node t.mjs"];
+  let firstResult;
+  const first = new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [FANOUT, ...args], { cwd: a, env: env({ FANOUT_TEST_FIRST: "1" }) });
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stderr.on("data", (chunk) => { output += chunk; });
+    child.on("error", reject);
+    child.on("close", (status) => {
+      firstResult = { status, output };
+      resolve(firstResult);
+    });
+  });
+  let second;
+  try {
+    const end = Date.now() + 90_000;
+    while (!firstResult && !existsSync(ready) && Date.now() < end) await delay(25);
+    assert.ok(existsSync(ready), firstResult?.output || "the first rehearsal did not reach its test command");
+    second = fan(b, args);
+  } finally {
+    writeFileSync(release, "");
+    await first;
+  }
+  const result = await first;
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.equal(JSON.parse(second.stdout).result, "ok");
+  assert.equal(result.status, 0, result.output);
+  assert.equal(JSON.parse(result.output).result, "ok");
+  assert.doesNotMatch(g(root, "worktree", "list", "--porcelain"), /detached/);
+});
+
 test("doneOutcome tells this branch's break from another branch's, a conflict, a flaky test and a failing base", async () => {
   const { doneOutcome } = await import("../skills/fanout/fanout.mjs");
   assert.deepEqual(doneOutcome(true, ["OK after b (all 2 merged)"], "b"), { result: "ok", culprit: null, yours: false, failing: null });
@@ -373,6 +430,7 @@ test("doneOutcome tells this branch's break from another branch's, a conflict, a
   assert.equal(doneOutcome(false, ["OK after a (all 2 merged)", "CHECK FAILED feature/x: `npm run check` exited 2", "tail"], "feature/x").result, "broke");
   assert.equal(doneOutcome(false, ["FLAKY: `npm test` failed, then passed", "tail"], "b").result, "flaky");
   assert.equal(doneOutcome(false, ["BASE FAILS: `npm test` already fails on main", "tail"], "b").result, "base_fails");
+  assert.equal(doneOutcome(false, ["Cannot create rehearsal worktree: permission denied"], "b").result, "not_ready");
 });
 
 test("fanout init writes the two commands into AGENTS.md, replacing its own block on a rerun", () => {
