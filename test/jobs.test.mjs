@@ -59,8 +59,11 @@ function fixture(t, { cap, config, partitions, concurrency = 1, rate = 60 }) {
   const cli = (...args) => spawnSync(process.execPath, [entry, "jobs", ...args], { cwd, env, timeout: 25000, encoding: "utf8" });
   const start = (...args) => spawn(process.execPath, [entry, "jobs", ...args], { cwd, env, stdio: "ignore" });
   const id = () => readdirSync(base)[0];
-  const state = () => JSON.parse(readFileSync(join(base, id(), "state.json"), "utf8"));
-  const log = (name) => readFileSync(join(base, id(), name), "utf8");
+  // Polling can happen after the parent folder exists but before the run folder
+  // does. Read an absent path so callers see ENOENT while the job starts.
+  const jobFile = (name) => join(base, id() ?? "", name);
+  const state = () => JSON.parse(readFileSync(jobFile("state.json"), "utf8"));
+  const log = (name) => readFileSync(jobFile(name), "utf8");
   const trace = () => readFileSync(join(cwd, "trace"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
   return { base, cli, start, id, state, log, trace };
 }

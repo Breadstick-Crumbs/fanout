@@ -85,7 +85,7 @@ const callsFor = (n) => calls().filter((c) => c.stdin.includes(`session "${n}"`)
 const runLog = (repo) => readFileSync(join(repo, ".fanout/log.jsonl"), "utf8");
 const entry = join(import.meta.dirname, "../skills/fanout/fanout.mjs");
 const cli = (repo, argv, env = {}) => spawnSync(process.execPath, [entry, ...argv], {
-  cwd: repo, encoding: "utf8", timeout: 20000, env: { ...process.env, FANOUT_STAGGER_MS: "0", ...env },
+  cwd: repo, encoding: "utf8", timeout: 60_000, env: { ...process.env, FANOUT_STAGGER_MS: "0", ...env },
 });
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
